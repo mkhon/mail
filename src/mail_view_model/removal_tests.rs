@@ -220,7 +220,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         if let Some(id) = case.collapsed {
             let key = mail_group_key(make_message(id).date_ms, now);
             let mut state_mut = state.borrow_mut();
-            let (generation, expanded) = state_mut.mail_groups.toggle(&key);
+            let (generation, expanded) = state_mut.mail_groups.toggle(&key, 8);
             assert!(!expanded);
             state_mut.mail_groups.finish_transition(&key, generation);
             drop(state_mut);

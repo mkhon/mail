@@ -10,6 +10,11 @@ pub(super) struct MailGroupState {
     pub collapsed: HashSet<String>,
     pub opening: HashSet<String>,
     pub closing: HashSet<String>,
+    /// How many of a section's rows are in the list while it opens or closes:
+    /// the rows that fit the list. A row that is opening or closing has no
+    /// height at one end of the change, and the list builds every row down to
+    /// the end of what it shows, so it would build a whole section of them.
+    transition_rows: usize,
     generations: HashMap<String, u64>,
     next_generation: u64,
 }
@@ -24,7 +29,9 @@ impl MailGroupState {
     }
 
     /// Returns the generation and whether the group is now expanded.
-    pub fn toggle(&mut self, key: &str) -> (u64, bool) {
+    /// `rows_in_view` is how many message rows fit the list.
+    pub fn toggle(&mut self, key: &str, rows_in_view: usize) -> (u64, bool) {
+        self.transition_rows = rows_in_view;
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
         self.generations.insert(key.to_owned(), generation);
@@ -170,6 +177,16 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     }
     for (group, _, group_rows) in ordered {
         let collapsed = groups.collapsed.contains(&group.key);
+        let opening = groups.opening.contains(&group.key);
+        // The rows past the ones in view join an opening section when it has
+        // opened, and leave a closing one at once.
+        let shown = if opening || groups.closing.contains(&group.key) {
+            groups.transition_rows
+        } else if collapsed {
+            0
+        } else {
+            usize::MAX
+        };
         entries.push(MailListEntry {
             is_header: true,
             group_key: group.key.clone().into(),
@@ -181,14 +198,14 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
             email_index: -1,
             email: EmailRow::default(),
         });
-        for row in group_rows {
-            if !collapsed || groups.closing.contains(&group.key) {
+        for (position, row) in group_rows.into_iter().enumerate() {
+            if position < shown {
                 entries.push(message_entry(
                     row,
                     display_index,
                     &group.key,
                     !collapsed,
-                    groups.opening.contains(&group.key),
+                    opening,
                 ));
             }
             display_index += 1;
@@ -330,17 +347,17 @@ mod tests {
     #[test]
     fn fast_reversal_does_not_finish_a_newer_transition() {
         let mut groups = MailGroupState::default();
-        let (first, expanded) = groups.toggle("day:2026-01-05");
+        let (first, expanded) = groups.toggle("day:2026-01-05", 8);
         assert!(!expanded);
-        let (second, expanded) = groups.toggle("day:2026-01-05");
+        let (second, expanded) = groups.toggle("day:2026-01-05", 8);
         assert!(expanded);
         assert!(!groups.finish_transition("day:2026-01-05", first));
         assert!(groups.opening.contains("day:2026-01-05"));
         assert!(groups.finish_transition("day:2026-01-05", second));
 
-        let (before_scope_change, _) = groups.toggle("day:2026-01-05");
+        let (before_scope_change, _) = groups.toggle("day:2026-01-05", 8);
         groups.clear();
-        let (after_scope_change, _) = groups.toggle("day:2026-01-05");
+        let (after_scope_change, _) = groups.toggle("day:2026-01-05", 8);
         assert_ne!(before_scope_change, after_scope_change);
         assert!(!groups.finish_transition("day:2026-01-05", before_scope_change));
         assert!(groups.finish_transition("day:2026-01-05", after_scope_change));
@@ -369,7 +386,7 @@ mod tests {
         assert_eq!(expanded[2].email_index, 1);
         assert_eq!(expanded[4].email.id, messages[2].id);
 
-        let (generation, is_open) = groups.toggle(&today_key);
+        let (generation, is_open) = groups.toggle(&today_key, 8);
         assert!(!is_open);
         let closing =
             project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
@@ -408,12 +425,86 @@ mod tests {
     }
 
     #[test]
+    fn a_section_opens_and_closes_with_the_rows_in_view() {
+        let now = local_day(2026, 1, 5);
+        let mut messages = vec![crate::mail::fixture_messages()[0].clone(); 40];
+        for (index, message) in messages.iter_mut().enumerate() {
+            message.id = index as i32;
+            message.date_ms = now.timestamp_millis();
+        }
+        // Last week's mail follows today's section.
+        messages[39].date_ms = local_day(2025, 12, 30).timestamp_millis();
+        let rows = messages
+            .iter()
+            .map(|message| EmailRow {
+                id: message.id,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let today_key = mail_group_key(messages[0].date_ms, now);
+        let project = |groups: &MailGroupState| {
+            project_mail_list(&messages, &rows, groups, true, ListOrder::NewestFirst, now)
+        };
+        let todays = |entries: &[MailListEntry]| {
+            entries
+                .iter()
+                .filter(|entry| !entry.is_header && entry.group_key.as_str() == today_key)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let ids = |entries: &[MailListEntry]| {
+            entries
+                .iter()
+                .map(|entry| entry.email.id)
+                .collect::<Vec<_>>()
+        };
+        let mut groups = MailGroupState::default();
+        assert_eq!(todays(&project(&groups)).len(), 39);
+
+        // Closing, the rows in view shrink and the rest have left.
+        let (generation, expanded) = groups.toggle(&today_key, 8);
+        assert!(!expanded);
+        let closing = project(&groups);
+        let shrinking = todays(&closing);
+        assert_eq!(ids(&shrinking), (0..8).collect::<Vec<_>>());
+        assert!(
+            shrinking
+                .iter()
+                .all(|entry| !entry.show_row && !entry.reveal_row)
+        );
+        // The mail after the section keeps its place in the whole list.
+        let after = closing.last().unwrap();
+        assert_eq!((after.email.id, after.email_index), (39, 39));
+        assert!(groups.finish_transition(&today_key, generation));
+        assert!(todays(&project(&groups)).is_empty());
+
+        // Opening, the rows in view grow and the rest join when it has opened.
+        let (generation, expanded) = groups.toggle(&today_key, 8);
+        assert!(expanded);
+        let growing = todays(&project(&groups));
+        assert_eq!(ids(&growing), (0..8).collect::<Vec<_>>());
+        assert!(
+            growing
+                .iter()
+                .all(|entry| entry.show_row && entry.reveal_row)
+        );
+        assert!(groups.finish_transition(&today_key, generation));
+        let open = todays(&project(&groups));
+        assert_eq!(ids(&open), (0..39).collect::<Vec<_>>());
+        assert!(open.iter().all(|entry| entry.show_row && !entry.reveal_row));
+
+        // A section that fits the view takes part whole.
+        groups.toggle(&today_key, 64);
+        assert_eq!(todays(&project(&groups)).len(), 39);
+    }
+
+    #[test]
     fn ungrouped_mode_ignores_section_state() {
         let now = local_day(2026, 1, 5);
         let mut messages = crate::mail::fixture_messages();
         messages.truncate(2);
         let mut groups = MailGroupState::default();
-        groups.toggle(&mail_group_key(messages[0].date_ms, now));
+        groups.toggle(&mail_group_key(messages[0].date_ms, now), 8);
         let rows = messages
             .iter()
             .map(|message| EmailRow { id: message.id, ..Default::default() })
@@ -512,7 +603,7 @@ mod tests {
             message.date_ms = date;
             // Include stale collapse state for older months as well.
             let key = mail_group_key(date, now);
-            let (generation, _) = groups.toggle(&key);
+            let (generation, _) = groups.toggle(&key, 8);
             groups.finish_transition(&key, generation);
         }
         let rows = messages

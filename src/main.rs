@@ -6736,7 +6736,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_mail_group = Rc::clone(&state);
     let runtime_for_mail_group = runtime.clone();
-    app.on_toggle_mail_group(move |key| {
+    app.on_toggle_mail_group(move |key, rows_in_view| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
@@ -6755,7 +6755,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let motion_enabled = app.global::<MotionSettings>().get_movement();
         let generation = {
             let mut state = state_for_mail_group.borrow_mut();
-            let (generation, _) = state.mail_groups.toggle(&key);
+            let (generation, _) = state
+                .mail_groups
+                .toggle(&key, usize::try_from(rows_in_view).unwrap_or(0));
             if !motion_enabled {
                 state.mail_groups.finish_transition(&key, generation);
             }

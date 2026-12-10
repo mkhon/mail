@@ -68,7 +68,7 @@ slint::slint! {
         in-out property <bool> more: false;
         in-out property <bool> paging: false;
         in-out property <int> revision: 0;
-        callback group-toggled();
+        callback group-toggled(int);
         callback page-requested();
         init => { MotionSettings.enabled = false; }
 
@@ -88,7 +88,7 @@ slint::slint! {
             muted-text: #999999;
             border-subtle: #303030;
             accent: #5ca3ff;
-            toggle_mail_group(key) => { root.group-toggled(); }
+            toggle_mail_group(key, rows) => { root.group-toggled(rows); }
             load_more => { root.page-requested(); }
         }
     }
@@ -138,8 +138,13 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
     ])));
     let toggles = Rc::new(Cell::new(0));
     let pages = Rc::new(Cell::new(0));
+    let rows_in_view = Rc::new(Cell::new(0));
     let count = toggles.clone();
-    ui.on_group_toggled(move || count.set(count.get() + 1));
+    let rows = rows_in_view.clone();
+    ui.on_group_toggled(move |fit| {
+        count.set(count.get() + 1);
+        rows.set(fit);
+    });
     let count = pages.clone();
     ui.on_page_requested(move || count.set(count.get() + 1));
     ui.show().unwrap();
@@ -157,6 +162,11 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
         toggles.get(),
         1,
         "the date group should respond to the click"
+    );
+    let fit = rows_in_view.get();
+    assert!(
+        (4..=8).contains(&fit),
+        "the click should say how many rows fit a 480 px list, not {fit}"
     );
 
     ui.set_more(true);

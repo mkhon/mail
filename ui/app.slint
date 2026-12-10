@@ -1218,7 +1218,7 @@ export component AppWindow inherits Window {
     callback message_action(string);
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
-    callback toggle_mail_group(string);
+    callback toggle_mail_group(string, int);
     callback empty_trash(int);
     // Mark everything a mailbox lists as read, by its scope key (#234).
     callback mark_all_read(string);
@@ -2398,7 +2398,7 @@ export component AppWindow inherits Window {
                 if action == "delete_permanently" { root.confirm-trash-deletion("bulk", -1); }
                 else { root.bulk_message_action(action); }
             }
-            toggle_mail_group(key) => { root.toggle_mail_group(key); }
+            toggle_mail_group(key, rows) => { root.toggle_mail_group(key, rows); }
             request_empty_trash(account-id) => { root.confirm-trash-deletion("empty", account-id); }
             request_mark_all_read(scope, name) => {
                 root.mark-all-read-scope = scope;
